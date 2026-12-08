@@ -1,13 +1,10 @@
 'use client'
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import GlobalNav from '@/components/public/GlobalNav'
-import Image from 'next/image'
-import Link from 'next/link'
-import { CANALES, BASE_JW, BASE_TOK, getEnlaceHD, getEnlaceHD2, Canal } from '@/lib/canales-data'
-import { detectarBandera, parsearTitulo, esFutbolReal, traducirEquipos } from '@/lib/flags'
+import { CANALES, getEnlaceHD, getEnlaceHD2 } from '@/lib/canales-data'
+import { detectarBandera, parsearTitulo } from '@/lib/flags'
 import { Play, Star } from 'lucide-react'
 
-// Reutilizamos la configuracion de Ligas para buscar los escudos
 const DURACION = 5
 const MSGS = [
   'El botón se activa al finalizar',
@@ -16,13 +13,16 @@ const MSGS = [
   'Listo para reproducir'
 ]
 
-const LIGAS = [
-  { slug: 'arg.1' }, { slug: 'arg.copa' }, { slug: 'conmebol.libertadores' }, { slug: 'conmebol.sudamericana' },
-  { slug: 'esp.1' }, { slug: 'esp.2' }, { slug: 'uefa.champions' }, { slug: 'uefa.europa' },
-  { slug: 'bra.1' }, { slug: 'col.1' }, { slug: 'mex.1' }, { slug: 'eng.1' }, { slug: 'ita.1' }, { slug: 'ger.1' }
-]
-
-const BASE_URL = 'https://site.api.espn.com/apis/site/v2/sports/soccer/'
+function hexToRgba(hex: string | null | undefined, alpha: number, fallback: string): string {
+  if (!hex) return fallback
+  const clean = hex.replace('#', '')
+  if (clean.length !== 6) return fallback
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  if ([r, g, b].some(Number.isNaN)) return fallback
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
 
 interface Evento {
   title: string
@@ -30,6 +30,17 @@ interface Evento {
   category: string
   status: string
   link: string
+  homeTeam?: string
+  awayTeam?: string
+  homeLogo?: string
+  awayLogo?: string
+  homeColor?: string | null
+  awayColor?: string | null
+  homeScore?: string | null
+  awayScore?: string | null
+  matchState?: 'pre' | 'in' | 'post'
+  matchDetail?: string | null
+  leagueLogo?: string | null
 }
 
 interface PartidoGrupo {
@@ -37,11 +48,21 @@ interface PartidoGrupo {
   time: string
   status: string
   links: string[]
+  homeTeam?: string
+  awayTeam?: string
+  homeLogo?: string
+  awayLogo?: string
+  homeColor?: string | null
+  awayColor?: string | null
+  homeScore?: string | null
+  awayScore?: string | null
+  matchState?: 'pre' | 'in' | 'post'
+  matchDetail?: string | null
+  leagueLogo?: string | null
 }
 
 export default function EnVivoPage() {
   const [eventosLive, setEventosLive] = useState<PartidoGrupo[]>([])
-  const [espnEvents, setEspnEvents] = useState<any[]>([])
   const [cargando, setCargando] = useState(true)
 
   const [playerSrc, setPlayerSrc] = useState('')
@@ -89,40 +110,39 @@ export default function EnVivoPage() {
   const cargarDatos = useCallback(async () => {
     setCargando(true)
     try {
-      // 1. Fetch Agenda
+      // Fetch Agenda ya enriquecida desde el backend (/api/eventos)
       const resAgenda = await fetch('/api/eventos', { cache: 'no-store' })
       const dataAgenda: Evento[] = await resAgenda.json()
       
       const gruposMap: Record<string, PartidoGrupo> = {}
-      dataAgenda.forEach(e => {
-        if (e.status !== 'en vivo') return
-        const key = `${e.title}|${e.time}`
-        if (!gruposMap[key]) {
-          gruposMap[key] = { title: e.title, time: e.time, status: e.status, links: [] }
-        }
-        gruposMap[key].links.push(e.link)
-      })
+      if (Array.isArray(dataAgenda)) {
+        dataAgenda.forEach(e => {
+          if (e.status !== 'en vivo') return
+          const key = `${e.title}|${e.time}`
+          if (!gruposMap[key]) {
+            gruposMap[key] = {
+              title: e.title,
+              time: e.time,
+              status: e.status,
+              links: [],
+              homeTeam: e.homeTeam,
+              awayTeam: e.awayTeam,
+              homeLogo: e.homeLogo,
+              awayLogo: e.awayLogo,
+              homeColor: e.homeColor,
+              awayColor: e.awayColor,
+              homeScore: e.homeScore,
+              awayScore: e.awayScore,
+              matchState: e.matchState,
+              matchDetail: e.matchDetail,
+              leagueLogo: e.leagueLogo,
+            }
+          }
+          gruposMap[key].links.push(e.link)
+        })
+      }
       const liveGroups = Object.values(gruposMap).sort((a, b) => a.time.localeCompare(b.time))
       setEventosLive(liveGroups)
-
-      // 2. Fetch ESPN solo para fútbol (para tratar de coincidir escudos)
-      // Si hay eventos de fútbol en vivo, buscamos en ESPN
-      const tieneFutbol = liveGroups.some(g => esFutbolReal(g.title))
-      if (tieneFutbol) {
-        const allEspn: any[] = []
-        await Promise.all(
-          LIGAS.map(async (liga) => {
-            try {
-              const res = await fetch(`${BASE_URL}${liga.slug}/scoreboard?limit=30`, { cache: 'no-store' })
-              if (res.ok) {
-                const data = await res.json()
-                if (data.events) allEspn.push(...data.events)
-              }
-            } catch (e) {}
-          })
-        )
-        setEspnEvents(allEspn)
-      }
     } catch (e) {
       console.error(e)
     } finally {
@@ -136,36 +156,20 @@ export default function EnVivoPage() {
     return () => clearInterval(intervalId)
   }, [cargarDatos])
 
-  // Lógica Fuzzy Match
-  const matchEventoConESPN = (titulo: string) => {
-    const tituloTraducido = traducirEquipos(titulo)
-    const cleanTitle = tituloTraducido.toLowerCase().replace(/vs/g, '').replace(/[^a-z0-9\s]/g, '')
-    const words = cleanTitle.split(/\s+/).filter(w => w.length >= 3)
-    
-    for (const ev of espnEvents) {
-      const c1 = ev.competitions[0].competitors[0].team.name.toLowerCase()
-      const c2 = ev.competitions[0].competitors[1].team.name.toLowerCase()
-      const ew = (c1 + ' ' + c2).split(/\s+/).filter(w => w.length >= 3)
-      
-      let matches = 0
-      for (const w of words) {
-        if (ew.some((eww: string) => eww.includes(w) || w.includes(eww))) matches++
-      }
-      if (matches >= 2) return ev
-    }
-    return null
-  }
-
-  const procesarEnlaces = (linksOriginales: string[], titulo: string) => {
+  const procesarEnlaces = (linksOriginales: string[], _titulo: string) => {
     // Retornamos una lista de opciones a renderizar
     const opciones: { nombre: string, urlDirecta: string, isHD: boolean, isHD2?: boolean, isPremium: boolean }[] = []
     
     // Primero, opciones normales y HD del propio canal
     linksOriginales.forEach((linkStr, idx) => {
       // Intentamos identificar a qué canal pertenece este link
-      // El link es e.g. https://streamtpnew.com/global1.php?stream=espn
-      const urlObj = new URL(linkStr)
-      const streamParam = urlObj.searchParams.get('stream') || urlObj.searchParams.get('channel')
+      let streamParam: string | null = null
+      try {
+        const urlObj = new URL(linkStr)
+        streamParam = urlObj.searchParams.get('stream') || urlObj.searchParams.get('channel')
+      } catch {
+        streamParam = null
+      }
       
       let canalObj = CANALES.find(c => {
         if (!c.enlace.includes('stream=')) return false
@@ -389,108 +393,107 @@ export default function EnVivoPage() {
         ) : (
           <div className='flex flex-col gap-6'>
             {eventosLive.map((evento, idx) => {
-              const matchEspn = matchEventoConESPN(evento.title)
               const parseado = parsearTitulo(evento.title)
               const bandera = detectarBandera(evento.title)
               const opcionesStreaming = procesarEnlaces(evento.links, evento.title)
+              const tieneEscudos = Boolean(evento.homeLogo && evento.awayLogo)
+              const leftGlow = hexToRgba(evento.homeColor, 0.28, 'rgba(37, 99, 235, 0.22)')
+              const rightGlow = hexToRgba(evento.awayColor, 0.28, 'rgba(220, 38, 38, 0.22)')
+              const showScore = Boolean(tieneEscudos && evento.matchState !== 'pre' && evento.homeScore !== null && evento.awayScore !== null)
 
-              // Diseño si coincide con ESPN (mostramos escudos)
-              if (matchEspn) {
-                const comp = matchEspn.competitions[0]
-                const t1 = comp.competitors[0] // local
-                const t2 = comp.competitors[1] // visita
-                // ESPN pone el local en el índice 0 usualmente, pero para soccer a veces el índice 0 es home. 
-                // Mejor aseguramos por homeAway
-                const home = comp.competitors.find((c: any) => c.homeAway === 'home') || t1
-                const away = comp.competitors.find((c: any) => c.homeAway === 'away') || t2
-                const clock = matchEspn.status.displayClock
-                const scoreHome = home.score
-                const scoreAway = away.score
-
-                return (
-                  <div key={idx} className='bg-[#0b1326] border border-white/10 rounded-2xl overflow-hidden shadow-xl'>
-                    <div className='p-5 flex flex-col md:flex-row items-center gap-6 relative overflow-hidden'>
-                      {/* Liga y Tiempo */}
-                      <div className='flex flex-col items-center justify-center min-w-[100px]'>
-                        <div className='text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-1 text-center'>{parseado.liga || 'Competición'}</div>
-                        <div className='text-red-500 font-barlow font-black text-xl'>{clock}</div>
+              return (
+                <div key={idx} className='bg-[#0b1326] border border-white/10 rounded-2xl overflow-hidden shadow-xl'>
+                  {tieneEscudos ? (
+                    <div
+                      className='p-5 flex flex-col gap-4 relative overflow-hidden'
+                      style={{
+                        backgroundImage: `linear-gradient(90deg, ${leftGlow} 0%, rgba(11, 19, 38, 0.92) 44%, rgba(11, 19, 38, 0.92) 56%, ${rightGlow} 100%)`,
+                      }}
+                    >
+                      {/* Cabecera: Liga + Reloj + EN VIVO */}
+                      <div className='flex items-center justify-between gap-3'>
+                        <div className='flex items-center gap-2 min-w-0'>
+                          <img
+                            src={evento.leagueLogo || bandera}
+                            alt={parseado.liga || 'Liga'}
+                            className='w-5 h-5 object-contain flex-shrink-0'
+                            loading='lazy'
+                          />
+                          <span className='text-[11px] text-slate-300 font-bold uppercase tracking-widest truncate'>
+                            {parseado.liga || 'Fútbol'}
+                          </span>
+                        </div>
+                        <div className='flex items-center gap-2 flex-shrink-0'>
+                          {evento.matchDetail && (
+                            <span className='text-red-400 font-barlow font-black text-sm tracking-wide'>
+                              {evento.matchDetail}
+                            </span>
+                          )}
+                          <span className='flex items-center gap-1.5 bg-red-600/20 border border-red-500/40 text-red-400 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest uppercase'>
+                            <span className='w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse' />
+                            EN VIVO
+                          </span>
+                        </div>
                       </div>
 
                       {/* Escudos y Resultado */}
-                      <div className='flex-1 flex items-center justify-center gap-6 w-full'>
-                        <div className='flex flex-col items-center gap-2 flex-1'>
-                          <div className='w-14 h-14 relative'>
-                            <img src={home.team.logo || bandera} alt={home.team.name} className='object-contain w-full h-full' loading="lazy" />
+                      <div className='flex items-center justify-center gap-4 md:gap-6 w-full py-1'>
+                        <div className='flex flex-col items-center gap-2 flex-1 min-w-0'>
+                          <div className='w-14 h-14 relative flex-shrink-0'>
+                            <img src={evento.homeLogo} alt={evento.homeTeam || 'Local'} className='object-contain w-full h-full drop-shadow-md' loading='lazy' />
                           </div>
-                          <span className='font-barlow text-sm font-bold text-center text-slate-200'>{home.team.name}</span>
-                        </div>
-                        
-                        <div className='flex items-center gap-3'>
-                          <span className='font-barlow text-4xl font-black text-white'>{scoreHome}</span>
-                          <span className='text-slate-600 font-black'>-</span>
-                          <span className='font-barlow text-4xl font-black text-white'>{scoreAway}</span>
+                          <span className='font-barlow text-sm md:text-base font-bold text-center text-slate-100 leading-tight'>
+                            {evento.homeTeam}
+                          </span>
                         </div>
 
-                        <div className='flex flex-col items-center gap-2 flex-1'>
-                          <div className='w-14 h-14 relative'>
-                            <img src={away.team.logo || bandera} alt={away.team.name} className='object-contain w-full h-full' loading="lazy" />
+                        <div className='flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-black/35 border border-white/10 flex-shrink-0'>
+                          {showScore ? (
+                            <>
+                              <span className='font-barlow text-3xl md:text-4xl font-black text-white'>{evento.homeScore}</span>
+                              <span className='text-slate-500 font-black'>-</span>
+                              <span className='font-barlow text-3xl md:text-4xl font-black text-white'>{evento.awayScore}</span>
+                            </>
+                          ) : (
+                            <span className='font-barlow text-base font-black uppercase tracking-widest text-slate-300 px-1'>VS</span>
+                          )}
+                        </div>
+
+                        <div className='flex flex-col items-center gap-2 flex-1 min-w-0'>
+                          <div className='w-14 h-14 relative flex-shrink-0'>
+                            <img src={evento.awayLogo} alt={evento.awayTeam || 'Visitante'} className='object-contain w-full h-full drop-shadow-md' loading='lazy' />
                           </div>
-                          <span className='font-barlow text-sm font-bold text-center text-slate-200'>{away.team.name}</span>
+                          <span className='font-barlow text-sm md:text-base font-bold text-center text-slate-100 leading-tight'>
+                            {evento.awayTeam}
+                          </span>
                         </div>
                       </div>
                     </div>
-
-                    {/* Opciones de streaming */}
-                    <div className='bg-[#060a14] border-t border-white/5 p-4'>
-                      <div className='text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-3 pl-1'>Opciones de Transmisión</div>
-                      <div className='flex flex-wrap gap-2'>
-                        {opcionesStreaming.map((op, opIdx) => (
-                          <button 
-                            key={opIdx} 
-                            onClick={() => reproducir(op.urlDirecta, parseado.partido || parseado.liga)}
-                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-barlow text-sm font-extrabold uppercase tracking-wide transition-all ${
-                              op.isHD2
-                                ? 'bg-gradient-to-r from-emerald-600/10 to-emerald-700/10 border border-emerald-600/50 text-emerald-500 hover:bg-emerald-600/20 hover:scale-[1.02] shadow-[0_0_15px_rgba(5,150,105,0.15)]'
-                                : op.isPremium 
-                                  ? 'bg-gradient-to-r from-yellow-500/10 to-yellow-600/10 border border-yellow-500/50 text-yellow-500 hover:bg-yellow-500/20 hover:scale-[1.02] shadow-[0_0_15px_rgba(234,179,8,0.15)]'
-                                  : 'bg-white/5 border border-white/10 text-slate-300 hover:bg-white/10 hover:border-blue-500/50 hover:text-white'
-                            }`}
-                          >
-                            {op.isPremium ? <Star size={14} fill='currentColor' /> : <Play size={14} />}
-                            {op.nombre}
-                          </button>
-                        ))}
+                  ) : (
+                    /* Fallback por defecto idéntico al actual para otros deportes o ligas sin datos ESPN */
+                    <div className='p-5 flex items-center gap-4 relative overflow-hidden'>
+                      <div className='w-12 h-10 flex-shrink-0 relative'>
+                        <img src={bandera} alt='Bandera' className='object-contain w-full h-full opacity-80' loading='lazy' />
+                      </div>
+                      <div className='flex-1'>
+                        {parseado.liga && <div className='text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-1'>{parseado.liga}</div>}
+                        <div className='font-barlow text-lg font-black text-slate-200 uppercase tracking-wide'>{parseado.partido}</div>
                       </div>
                     </div>
-                  </div>
-                )
-              }
-
-              // Diseño genérico si NO coincide con ESPN
-              return (
-                <div key={idx} className='bg-[#0b1326] border border-white/10 rounded-2xl overflow-hidden shadow-xl'>
-                  <div className='p-5 flex items-center gap-4 relative overflow-hidden'>
-                    <div className='w-12 h-10 flex-shrink-0 relative'>
-                      <img src={bandera} alt='Bandera' className='object-contain w-full h-full opacity-80' loading="lazy" />
-                    </div>
-                    <div className='flex-1'>
-                      {parseado.liga && <div className='text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-1'>{parseado.liga}</div>}
-                      <div className='font-barlow text-lg font-black text-slate-200 uppercase tracking-wide'>{parseado.partido}</div>
-                    </div>
-                  </div>
+                  )}
 
                   {/* Opciones de streaming */}
                   <div className='bg-[#060a14] border-t border-white/5 p-4'>
                     <div className='text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-3 pl-1'>Opciones de Transmisión</div>
                     <div className='flex flex-wrap gap-2'>
                       {opcionesStreaming.map((op, opIdx) => (
-                        <button 
-                          key={opIdx} 
+                        <button
+                          key={opIdx}
                           onClick={() => reproducir(op.urlDirecta, parseado.partido || parseado.liga)}
                           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-barlow text-sm font-extrabold uppercase tracking-wide transition-all ${
                             op.isHD2
                               ? 'bg-gradient-to-r from-emerald-600/10 to-emerald-700/10 border border-emerald-600/50 text-emerald-500 hover:bg-emerald-600/20 hover:scale-[1.02] shadow-[0_0_15px_rgba(5,150,105,0.15)]'
-                              : op.isPremium 
+                              : op.isPremium
                                 ? 'bg-gradient-to-r from-yellow-500/10 to-yellow-600/10 border border-yellow-500/50 text-yellow-500 hover:bg-yellow-500/20 hover:scale-[1.02] shadow-[0_0_15px_rgba(234,179,8,0.15)]'
                                 : 'bg-white/5 border border-white/10 text-slate-300 hover:bg-white/10 hover:border-blue-500/50 hover:text-white'
                           }`}

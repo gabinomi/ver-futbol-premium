@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
 import { NextResponse } from 'next/server'
+import { getEspnFootballPool, matchFootballEventWithEspn, EnrichedMatchData } from '@/lib/espn-matcher'
 
 function getStatusPorHorario(timeStr: string, statusFromJson?: string): string {
   if (!timeStr || !timeStr.includes(':')) {
@@ -145,9 +146,10 @@ const getMatchTeams = (title: string) => {
 
 export async function GET() {
   try {
-    const [streamXEvents, streamTpEvents] = await Promise.all([
+    const [streamXEvents, streamTpEvents, espnPool] = await Promise.all([
       fetchStreamX(),
-      fetchStreamTP()
+      fetchStreamTP(),
+      getEspnFootballPool().catch(() => []),
     ])
 
     // streamx723 es ahora el principal
@@ -194,6 +196,20 @@ export async function GET() {
       })
     }
     
+    // Enriquecer partidos de fútbol con escudos, colores y marcadores desde ESPN
+    if (espnPool.length > 0 && merged.length > 0) {
+      const matchCache = new Map<string, EnrichedMatchData | null>()
+      merged = merged.map((ev: any) => {
+        if (ev.status === 'finalizado') return ev
+        const key = `${ev.title}|${ev.time}`
+        if (!matchCache.has(key)) {
+          matchCache.set(key, matchFootballEventWithEspn(ev.title, ev.time, ev.category, espnPool))
+        }
+        const enriched = matchCache.get(key)
+        return enriched ? { ...ev, ...enriched } : ev
+      })
+    }
+
     // Ordenar: primero 'en vivo', luego 'próximo' (por horario), y al final 'finalizado'
     const getPrio = (status: string) => {
       if (status === 'en vivo') return 1
